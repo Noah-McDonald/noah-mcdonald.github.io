@@ -2,297 +2,309 @@
 <html lang="en">
 
 <head>
-  <meta charset="UTF-8">
-  <title>Mandelbrot Viewer</title>
-
+	<meta charset="UTF-8">
+	<title>Mandelbrot Viewer</title>
+	<link rel="stylesheet" href="sidebar.css" />
 </head>
 
 <body>
+	<div id="app">
+		<div id="sidebar">
+			<h2>Mandelbrot</h2>
+			<div class="control-group">
+				<label>Formula</label>
+				<select id="formula">
+					<option value="Z^2 + C">Z^2 + C</option>
+					<option value="Z^3 + C">Z^3 + C</option>
+					<option value="Z^4 + C">Z^4 + C</option>
+					<option value="Z^5 + C">Z^5 + C</option>
+					<option value="Z^2 + Z + C">Z^2 + Z + C</option>
+				</select>
+			</div>
+			<div class="control-group">
+				<label>Colour scheme</label>
+				<select id="colourScheme">
+					<option value="rainbow">Rainbow (default)</option>
+				</select>
+			</div>
+			<div class="control-group">
+				<label>Resolution: <span id="resolutionValue">600</span></label>
+				<input type="range" id="resolutionSlider" min="1" max="1000" value="600">
+			</div>
+			<div class="control-group">
+				<label>Depth: <span id="depthValue">100</span></label>
+				<input type="range" id="depthSlider" min="1" max="300" value="100">
+			</div>
+			<div class="control-group">
+				<label>Escape: <span id="escapeValue">4</span></label>
+				<input type="range" id="escapeSlider" min="1" max="30" value="4">
+			</div>
+			<div class="btn-row">
+				<button id="zoomIn">+ Zoom</button>
+				<button id="zoomOut">- Zoom</button>
+			</div>
+			<div class="btn-row">
+				<button id="reset">Reset</button>
+			</div>
+			<div class="control-group" style="flex-direction: row; align-items: center; gap: 8px;">
+				<input type="checkbox" id="juliaCheckbox">
+				<label for="juliaCheckbox">Julia Mode</label>
+				<button id="choosePoint">Choose point</button>
+			</div>
+			<label id="juliaPoint" style="color: #aaa; font-size: 11px;">Julia set at: <span id="juliaCoords"
+					style="color: #ffffff; font-size: 11px;">(0, 0)</span></label>
+			<div class="btn-row">
+				<button id="download">Download Image</button>
+			</div>
+		</div>
+		<div id="canvas-container">
+			<canvas id="myCanvas"></canvas>
+			<div id="juliaMarker"></div>
+		</div>
+	</div>
+	<script>
+class Complex {
+	constructor(real, imag) { this.real = real; this.imag = imag; }
+	mul(that) {
+		return new Complex(
+			this.real * that.real - this.imag * that.imag,
+			this.real * that.imag + this.imag * that.real
+		);
+	}
+	add(z) { return new Complex(this.real + z.real, this.imag + z.imag); }
+	pow(z) { let r = this; for (let i = 1; i < z; i++) r = r.mul(this); return r; } // Maybe add support for non-integers
+}
 
-<canvas id="myCanvas"></canvas>
+const canvas = document.getElementById('myCanvas');
+const ctx = canvas.getContext('2d');
+const container = document.getElementById('canvas-container');
+const marker = document.getElementById('juliaMarker');
+const choosePointBtn = document.getElementById('choosePoint');
 
-<script>
-    const canvas = document.getElementById('myCanvas');
+let RE_START = -2, RE_END = 1, IM_START = -1, IM_END = 1;
+let RESOLUTION = 600, DEPTH = 100, ESCAPE = 4; 
+let mode = "Z^2 + C";
+let julia = false;
 
-    canvas.width = window.innerWidth - 50;
-    canvas.height = canvas.width * (5 / 8);
+let juliaC = new Complex(0, 0);
 
-    window.addEventListener('resize', () => {
-        canvas.width = window.innerWidth - 50;
-        canvas.height = canvas.width * (5 / 8);
-        sampleSet()
-    });
-</script>
+let markerVisible = false;
+let markerCanvasX = 0;
+let markerCanvasY = 0;
 
+function resizeCanvas() {
+	const W = container.clientWidth;
+	const H = container.clientHeight;
+	const aspect = 3 / 2;
+	let cw, ch;
+	if (W / H > aspect) { ch = H; cw = H * aspect; }
+	else { cw = W; ch = W / aspect; }
+	canvas.width = Math.floor(cw);
+	canvas.height = Math.floor(ch);
+	updateMarkerScreenPos();
+	sampleSet();
+}
+window.addEventListener('resize', resizeCanvas);
 
-<div class="controls">
-    <button id="zoomIn">Zoom In</button>
-    <button id="zoomOut">Zoom Out</button>
-    <button id="reset">Reset</button>
+function complexToCanvas(z) {
+	return {
+		x: ((z.real - RE_START) / (RE_END - RE_START)) * canvas.width,
+		y: ((IM_END - z.imag) / (IM_END - IM_START)) * canvas.height
+	};
+}
+function canvasToComplex(x, y) {
+	return new Complex(
+		RE_START + (x / canvas.width) * (RE_END - RE_START),
+		IM_END - (y / canvas.height) * (IM_END - IM_START)
+	);
+}
 
-    <label for="resolutionSlider">>Resolution</label>
-    <input type="range" id="resolutionSlider" min="1" max="1000" value="600">
-    <span id="resolutionValue">600</span>
+// canvas-local px → container-local px
+function canvasPxToContainerPx(cx, cy) {
+	const canvasRect = canvas.getBoundingClientRect();
+	const containerRect = container.getBoundingClientRect();
+	return {
+		x: canvasRect.left - containerRect.left + cx,
+		y: canvasRect.top - containerRect.top + cy
+	};
+}
 
-    <label for="depthSlider">Depth</label>
-    <input type="range" id="depthSlider" min="1" max="300" value="100">
-    <span id="depthValue">100</span>
+function updateMarkerScreenPos() {
+	if (!markerVisible) return;
+	const pos = canvasPxToContainerPx(markerCanvasX, markerCanvasY);
+	marker.style.left = pos.x + 'px';
+	marker.style.top = pos.y + 'px';
+	const c = canvasToComplex(markerCanvasX, markerCanvasY);
+	document.getElementById('juliaCoords').textContent =
+		`(${c.real.toFixed(4)}, ${c.imag.toFixed(4)})`;
+}
 
-    <label for="escapeSlider">Escape</label>
-    <input type="range" id="escapeSlider" min="1" max="30" value="8">
-    <span id="escapeValue">4</span>
+function showMarker() {
+	markerVisible = true;
+	markerCanvasX = canvas.width / 2;
+	markerCanvasY = canvas.height / 2;
+	juliaC = canvasToComplex(markerCanvasX, markerCanvasY);
+	marker.style.display = 'block';
+	updateMarkerScreenPos();
+}
 
-    <br><br>
-    <label for="formula">Z -> </label>
-    <select id="formula">
-      <option value="Z^2 + C">Z^2 + C</option>
-      <option value="Z^3 + C">Z^3 + C</option>
-      <option value="Z^4 + C">Z^4 + C</option>
-      <option value="Z^5 + C">Z^5 + C</option>
-      <option value="Z^2 + Z + C">Z^2 + Z + C</option>
-    </select>
+function hideMarker() {
+	markerVisible = false;
+	marker.style.display = 'none';
+}
 
-    <p id="result"></p>
+choosePointBtn.addEventListener('click', () => {
+	if (markerVisible) {
+		hideMarker();
+		choosePointBtn.classList.remove('active');
+	} else {
+		showMarker();
+		choosePointBtn.classList.add('active');
+	}
+});
 
-  </div>
+// --- Drag logic ---
+let dragging = false;
+let dragOffsetX = 0, dragOffsetY = 0;
 
-  <script>
-    class Complex {
-      constructor(real, imag) {
-        this.real = real;
-        this.imag = imag;
-      }
-      mul(that) {
-        // (a+bi)(c+di) = ac-bd + i(bc+ad)
-        return new Complex(
-          this.real * that.real - this.imag * that.imag,  //  real part is ac - bd
-          this.real * that.imag + this.imag * that.real   // new imag part is bc+ad
-        );
-      }
-      add(z) {
-        return new Complex(this.real + z.real, this.imag + z.imag);
-      }
-      pow(z) {
-        let result = this;
-        for (let i = 1; i < z; i++) {
-          result = result.mul(this);
-        }
-        return result;
-      }
+marker.addEventListener('mousedown', (e) => {
+	dragging = true;
+	marker.classList.add('dragging');
+	const containerRect = container.getBoundingClientRect();
+	const pos = canvasPxToContainerPx(markerCanvasX, markerCanvasY);
+	dragOffsetX = e.clientX - (containerRect.left + pos.x);
+	dragOffsetY = e.clientY - (containerRect.top + pos.y);
+	e.preventDefault();
+});
 
-    }
+document.addEventListener('mousemove', (e) => {
+	if (!dragging) return;
+	const containerRect = container.getBoundingClientRect();
+	const canvasRect = canvas.getBoundingClientRect();
+	const cx = e.clientX - dragOffsetX - containerRect.left;
+	const cy = e.clientY - dragOffsetY - containerRect.top;
+	const canvasOffsetX = canvasRect.left - containerRect.left;
+	const canvasOffsetY = canvasRect.top - containerRect.top;
+	markerCanvasX = Math.max(0, Math.min(canvas.width, cx - canvasOffsetX));
+	markerCanvasY = Math.max(0, Math.min(canvas.height, cy - canvasOffsetY));
+	juliaC = canvasToComplex(markerCanvasX, markerCanvasY);
+	updateMarkerScreenPos();
+	if (julia) sampleSet();
+});
 
-    function complexToCanvas(z) {
-      let x = ((z.real - RE_START) / (RE_END - RE_START)) * canvas.width;
-      let y = ((IM_END - z.imag) / (IM_END - IM_START)) * canvas.height;
-      return { x, y };
-    }
-
-    function canvasToComplex(x, y) {
-      let real = RE_START + (x / canvas.width) * (RE_END - RE_START);
-      let imag = IM_END - (y / canvas.height) * (IM_END - IM_START);
-      return new Complex(real, imag);
-    }
-
-    function sampleSet() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      const stepX = (RE_END - RE_START) / RESOLUTION;
-      const stepY = (IM_END - IM_START) / RESOLUTION;
-
-      const circleRadius = Math.max(1.3, canvas.width / RESOLUTION / 2);
-
-      for (let j = 0; j <= RESOLUTION; j++) {
-        const y = IM_START + j * stepY;
-        for (let i = 0; i <= RESOLUTION; i++) {
-          const x = RE_START + i * stepX;
-          let c = new Complex(x, y);
-
-          // escape-time algorithm
-          let iter = 0;
-          let curr = new Complex(0, 0);
-          for (; iter < DEPTH; iter++) {
-            if (curr.real ** 2 + curr.imag ** 2 > ESCAPE) break;
-            switch (mode) {
-              case "Z^2 + C":
-                curr = curr.pow(2).add(c);
-                break;
-
-              case "Z^3 + C":
-                curr = curr.pow(3).add(c);
-                break;
-              case "Z^4 + C":
-                curr = curr.pow(4).add(c);
-                break;
-              case "Z^5 + C":
-                curr = curr.pow(5).add(c);
-                break;
-
-              case "Z^2 + Z + C":
-                curr = curr.pow(2).add(curr).add(c);
-                break;
-
-              case "custom":
-                curr = curr.pow(2).add(curr).add(c);
-                break;
-            }
-
-          }
-
-          // Mandelbrot colouring
-          if (iter === DEPTH) {
-            ctx.fillStyle = "black";
-          } else {
-            const band = iter % 16;
-            const hue = Math.floor((band / 16) * 360);
-            ctx.fillStyle = `hsl(${hue}, 100%, 50%)`;
-          }
-
-          let canvas_z = complexToCanvas(c);
-          ctx.beginPath();
-          ctx.arc(canvas_z.x, canvas_z.y, circleRadius, 0, 2 * Math.PI);
-          ctx.fill();
-        }
-      }
-    }
-    // MODE SELECT
-    const select = document.getElementById("formula");
-
-    mode = "Z^2 + C" // default mode
-
-    select.addEventListener("change", function () {
-      mode = this.value;
-      sampleSet();
-    });
-    // CONFIG
-
-    let RE_START = -2;  	// min real
-    let RE_END = 1;   	  // max real
-    let IM_START = -1;  	// min imaginary
-    let IM_END = 1;   	  // max imaginary
-
-    let RESOLUTION = 600;
-    let DEPTH = 100;
-    let ESCAPE = 6
-    // Z -> Z^2 + C happens DEPTH times
-
-
-    const ctx = canvas.getContext("2d");
+document.addEventListener('mouseup', () => {
+	if (dragging) { dragging = false; marker.classList.remove('dragging'); }
+});
 
 
 
-    sampleSet();
+function sampleSet() {
+	ctx.clearRect(0, 0, canvas.width, canvas.height);
+	const cellW = canvas.width / RESOLUTION;
+	const cellH = canvas.height / RESOLUTION;
+	const stepX = (RE_END - RE_START) / RESOLUTION;
+	const stepY = (IM_END - IM_START) / RESOLUTION;
+
+	for (let j = 0; j <= RESOLUTION; j++) {
+		const y = IM_START + j * stepY;
+		for (let i = 0; i <= RESOLUTION; i++) {
+			const x = RE_START + i * stepX;
+			let c, curr;
+			if (julia) {
+				c = juliaC;
+				curr = new Complex(x, y);
+			} else {
+				c = new Complex(x, y);
+				curr = new Complex(0, 0);
+			}
+			let iter = 0;
+			for (; iter < DEPTH; iter++) {
+				switch (mode) {
+					case "Z^2 + C": curr = curr.pow(2).add(c); break;
+					case "Z^3 + C": curr = curr.pow(3).add(c); break;
+					case "Z^4 + C": curr = curr.pow(4).add(c); break;
+					case "Z^5 + C": curr = curr.pow(5).add(c); break;
+					case "Z^2 + Z + C": curr = curr.pow(2).add(curr).add(c); break;
+				}
+				if (curr.real ** 2 + curr.imag ** 2 > ESCAPE) break;
+			}
+			ctx.fillStyle = iter === DEPTH ? "black" : `hsl(${Math.floor(((iter % 16) / 16) * 360)}, 100%, 50%)`;
+			let cv = complexToCanvas(new Complex(x, y));
+			ctx.fillRect(Math.floor(cv.x - cellW / 2), Math.floor(cv.y - cellH / 2), Math.ceil(cellW), Math.ceil(cellH));
+		}
+	}
+
+	updateMarkerScreenPos();
+}
+
+document.getElementById("formula").addEventListener("change", function () { mode = this.value; sampleSet(); });
+document.getElementById("juliaCheckbox").addEventListener("change", function () { julia = this.checked; sampleSet(); });
 
 
+document.getElementById("depthSlider").addEventListener("input", function () {
+	DEPTH = parseInt(this.value);
+	document.getElementById("depthValue").textContent = DEPTH;
+	sampleSet();
+});
+document.getElementById("resolutionSlider").addEventListener("input", function () {
+	RESOLUTION = parseInt(this.value);
+	document.getElementById("resolutionValue").textContent = RESOLUTION;
+	sampleSet();
+});
+document.getElementById("escapeSlider").addEventListener("input", function () {
+	ESCAPE = parseInt(this.value);
+	document.getElementById("escapeValue").textContent = ESCAPE;
+	sampleSet();
+});
 
-  </script>
-  <script>
-    // UI controls
+function zoomAtCenter(factor) {
+	const cr = (RE_START + RE_END) / 2, ci = (IM_START + IM_END) / 2;
+	const w = (RE_END - RE_START) * factor, h = (IM_END - IM_START) * factor;
+	RE_START = cr - w / 2; RE_END = cr + w / 2;
+	IM_START = ci - h / 2; IM_END = ci + h / 2;
+	sampleSet();
+}
 
-    const depthSlider = document.getElementById("depthSlider");
-    const depthValue = document.getElementById("depthValue");
+document.getElementById("zoomIn").onclick = () => zoomAtCenter(0.5);
+document.getElementById("zoomOut").onclick = () => zoomAtCenter(2);
+document.getElementById("reset").onclick = () => {
+	RE_START = -2; RE_END = 1; IM_START = -1; IM_END = 1; sampleSet();
+};
 
-    const resolutionSlider = document.getElementById("resolutionSlider");
-    const resolutionValue = document.getElementById("resolutionValue");
+canvas.addEventListener("wheel", (e) => {
+	e.preventDefault();
+	const zoomFactor = e.deltaY < 0 ? 0.75 : 1.25;
+	const rect = canvas.getBoundingClientRect();
+	const x = e.clientX - rect.left, y = e.clientY - rect.top;
+	const mc = canvasToComplex(x, y);
+	const w = (RE_END - RE_START) * zoomFactor, h = (IM_END - IM_START) * zoomFactor;
+	const fracX = x / canvas.width, fracY = y / canvas.height;
+	RE_START = mc.real - fracX * w; RE_END = RE_START + w;
+	IM_START = mc.imag - (1 - fracY) * h; IM_END = IM_START + h;
+	sampleSet();
+});
 
-    const escapeSlider = document.getElementById("escapeSlider");
-    const escapeValue = document.getElementById("escapeValue");
+canvas.addEventListener("click", (e) => {
+	if (dragging) return; // don't fire after a drag release
+	const rect = canvas.getBoundingClientRect();
+	const center = canvasToComplex(e.clientX - rect.left, e.clientY - rect.top);
+	const hw = (RE_END - RE_START) / 2, hh = (IM_END - IM_START) / 2;
+	RE_START = center.real - hw; RE_END = center.real + hw;
+	IM_START = center.imag - hh; IM_END = center.imag + hh;
+	sampleSet();
+});
 
-    const zoomInBtn = document.getElementById("zoomIn");
-    const zoomOutBtn = document.getElementById("zoomOut");
-    const resetBtn = document.getElementById("reset");
-
-    // Escape circle
-    escapeSlider.addEventListener("input", () => {
-      ESCAPE = parseInt(escapeSlider.value) / 2;
-      escapeValue.textContent = ESCAPE;
-      sampleSet();
-    });
-
-    // Update resolution
-    resolutionSlider.addEventListener("input", () => {
-      RESOLUTION = parseInt(resolutionSlider.value);
-      resolutionValue.textContent = RESOLUTION;
-      sampleSet();
-    });
-
-    // Update depth
-    depthSlider.addEventListener("input", () => {
-      DEPTH = parseInt(depthSlider.value);
-      depthValue.textContent = DEPTH;
-      sampleSet();
-    });
-
-    // Zoom helpers
-    function zoomAtCenter(factor) {
-      const centerReal = (RE_START + RE_END) / 2;
-      const centerImag = (IM_START + IM_END) / 2;
-
-      const width = (RE_END - RE_START) * factor;
-      const height = (IM_END - IM_START) * factor;
-
-      RE_START = centerReal - width / 2;
-      RE_END = centerReal + width / 2;
-      IM_START = centerImag - height / 2;
-      IM_END = centerImag + height / 2;
-
-      sampleSet();
-    }
-
-    // Buttons
-    zoomInBtn.onclick = () => zoomAtCenter(0.5);
-    zoomOutBtn.onclick = () => zoomAtCenter(2);
-    resetBtn.onclick = () => {
-      RE_START = -2;
-      RE_END = 1;
-      IM_START = -1;
-      IM_END = 1;
-      sampleSet();
-    };
-
-    // Mouse wheel zoom
-    canvas.addEventListener("wheel", (e) => {
-      e.preventDefault();
-      const zoomFactor = e.deltaY < 0 ? 0.75 : 1.25;
-      const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-
-      const center = canvasToComplex(x, y);
-
-      //const zoomFactor = 0.5;
-      const width = (RE_END - RE_START) * zoomFactor;
-      const height = (IM_END - IM_START) * zoomFactor;
-
-      RE_START = center.real - width / 2;
-      RE_END = center.real + width / 2;
-      IM_START = center.imag - height / 2;
-      IM_END = center.imag + height / 2;
-
-      sampleSet();
-    });
-    // ZOOM LOGIC
-
-    canvas.addEventListener("click", (e) => {
-      const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-
-      const center = canvasToComplex(x, y);
-
-      const zoomFactor = 0.5;
-      const width = (RE_END - RE_START) * zoomFactor;
-      const height = (IM_END - IM_START) * zoomFactor;
-
-      RE_START = center.real - width / 2;
-      RE_END = center.real + width / 2;
-      IM_START = center.imag - height / 2;
-      IM_END = center.imag + height / 2;
-
-      sampleSet();
-    });
-  </script>
-
+document.getElementById('download').addEventListener('click', () => {
+	const imageURI = canvas.toDataURL('image/png');
+	const link = document.createElement('a');
+	link.download = "mandelbrot.png";
+	link.href = imageURI;
+	document.body.appendChild(link); // good practice for browser compatibility
+	link.click();
+  });
+  
+resizeCanvas();
+	</script>
 </body>
 
 </html>
